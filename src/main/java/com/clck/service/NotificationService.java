@@ -1,7 +1,7 @@
 package com.clck.service;
 
+import com.clck.domain.ShortLink;
 import java.io.PrintWriter;
-import java.util.UUID;
 
 /** Выводит уведомления о состоянии ссылки. */
 public final class NotificationService {
@@ -17,15 +17,31 @@ public final class NotificationService {
     }
 
     /**
-     * Сообщает об истечении срока действия ссылки.
-     * @param userId идентификатор владельца
+     * Сообщает причину удаления при очистке.
+     * @param link удалённая запись
      */
-    public void notifyExpiry(final UUID userId) {
-        out.println("Срок действия ссылки пользователя " + userId + " истёк");
+    public void notifyRemoval(final ShortLink link) {
+        if (link.isLimitReached()) {
+            notifyLimitReached(link);
+        } else {
+            notifyExpiry(link);
+        }
     }
 
-    /** Подтверждает удаление после последнего разрешённого перехода. */
-    public void notifyLimitReached() {
-        out.println("Лимит переходов ссылки достигнут, ссылка удалена");
+    /**
+     * Сообщает об истечении срока действия.
+     * @param link просроченная ссылка
+     */
+    public void notifyExpiry(final ShortLink link) {
+        out.println("Срок действия ссылки " + link.shortCode() + " истёк");
+    }
+
+    /**
+     * Подтверждает удаление после последнего перехода.
+     * @param link удалённая ссылка
+     */
+    public void notifyLimitReached(final ShortLink link) {
+        out.println(link.shortCode() + ": Лимит переходов ссылки достигнут,"
+                + " ссылка удалена");
     }
 }

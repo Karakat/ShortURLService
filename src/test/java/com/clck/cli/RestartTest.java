@@ -2,6 +2,7 @@ package com.clck.cli;
 
 import com.clck.config.AppConfig;
 import com.clck.domain.LinkExpiredException;
+import com.clck.domain.LinkLimitReachedException;
 import com.clck.domain.LinkNotFoundException;
 import com.clck.domain.ShortLink;
 import com.clck.repository.InMemoryLinkRepository;
@@ -47,6 +48,9 @@ class RestartTest {
     private final StringWriter console = new StringWriter();
     private final PrintWriter out = new PrintWriter(console, true);
 
+    private final StringWriter log = new StringWriter();
+    private final CliHandler cli = new CliHandler(new PrintWriter(log, true));
+
     @TempDir
     Path directory;
     private final AppConfig config = new AppConfig(1440, 100, "https://clck.ru");
@@ -72,9 +76,33 @@ class RestartTest {
 
     private String run(String commands) throws IOException {
         console.getBuffer().setLength(0);
-        CliHandler.run(new BufferedReader(new StringReader(commands)),
-                out, config, links, service, session.getCurrentSessionId());
+        cli.run(new BufferedReader(new StringReader(commands)),
+                out, config, service, session);
         return console.toString();
+    }
+
+    @Test
+    void domainErrorsAreLoggedAndSurviveSuccessfulCommands() throws IOException {
+        run("list");
+        assertFalse(cli.hasErrors());
+        assertEquals("", log.toString());
+        service = mock(LinkService.class);
+        when(service.handleRedirect("Old123")).thenThrow(new LinkExpiredException("expired"));
+        when(service.handleRedirect("Max123")).thenThrow(new LinkLimitReachedException("limit"));
+        when(service.handleRedirect("Bad123")).thenThrow(new LinkNotFoundException("missing"));
+        String output = run("""
+                redirect Old123
+                redirect Max123
+                redirect Bad123
+                help
+                exit""");
+        assertTrue(output.contains("help - показать"));
+        assertTrue(cli.hasErrors());
+        assertEquals(List.of(
+                "ERROR stage=command type=LinkExpiredException",
+                "ERROR stage=command type=LinkLimitReachedException",
+                "ERROR stage=command type=LinkNotFoundException"
+        ), log.toString().lines().toList());
     }
 
     @Test
@@ -130,9 +158,10 @@ class RestartTest {
 
     @Test
     void onlyBareWwwAddressesReceiveAnHttpsScheme() throws IOException {
-        run("create www.example.org/a%20b?q=1&n=2#top 2\n"
-                + "create https://example.com 2\n"
-                + "create http://www.example.com 2");
+        run("""
+                create www.example.org/a%20b?q=1&n=2#top 2
+                create https://example.com 2
+                create http://www.example.com 2""");
         var expected = List.of("https://www.example.org/a%20b?q=1&n=2#top",
                 "https://example.com", "http://www.example.com");
         var saved = links.findAll();
@@ -163,7 +192,7 @@ class RestartTest {
     @Test
     void lostSessionHidesButPreservesLegacyLinks() throws IOException {
         run("create https://example.org 3");
-        assertEquals(config, new AppConfig(1440, 100, "clck"));
+        assertEquals(new AppConfig(1440, 100, "clck"), config);
         String legacy = Files.readString(data).replace("https://clck.ru/", "clck/");
         Files.writeString(data, legacy);
         var owner = session.getCurrentSessionId();
@@ -218,11 +247,24 @@ class RestartTest {
                 uri -> { throw new UnsupportedOperationException("unavailable"); })) {
             service = withBrowser(browser);
             String output = run("redirect " + link.shortUrl() + "\nlist");
-            assertTrue(output.contains("Open manually: https://example.org"));
+            assertTrue(output.contains("Откройте вручную: https://example.org"));
             assertTrue(output.contains("(0/1)"));
         }
         restart();
         assertEquals(List.of(link), links.findAll());
+    }
+
+    @Test
+    void browserFailureRestoresPriorClicks() throws IOException {
+        run("create https://example.org 3");
+        String code = links.findAll().get(0).shortCode();
+        run("redirect " + code);
+        service = withBrowser(uri -> {
+            throw new IOException("Нет браузера");
+        });
+        assertTrue(run("redirect " + code + "\nlist").contains("(1/3)"));
+        restart();
+        assertEquals(1, links.findByCode(code).orElseThrow().clickCount());
     }
 
     @Test
@@ -257,26 +299,26 @@ class RestartTest {
         var before = links.findAll();
         String snapshot = Files.readString(data);
         doThrow(new IOException("disk full")).when(session).saveData(anyList());
-        assertFalse(run("create https://example.com 1").contains("Created:"));
+        assertFalse(run("create https://example.com 1").contains("Создана ссылка:"));
         String failed = run("redirect " + before.get(0).shortUrl());
-        assertTrue(failed.contains("was not saved"));
+        assertTrue(failed.contains("disk full"));
         assertFalse(failed.contains(LIMIT_MESSAGE));
-        assertEquals(1, opened.size());
+        assertTrue(opened.isEmpty());
         assertEquals(before, links.findAll());
         assertEquals(snapshot, Files.readString(data));
         reset(session);
-        assertTrue(run("create https://example.com 1").contains("Created:"));
+        assertTrue(run("create https://example.com 1").contains("Создана ссылка:"));
     }
 
     @Test
     void validatesInputAndUsesDefaults() throws IOException {
-        for (String invalid : List.of("", "ftp://host", "http:/path",
+        for (String invalid : List.of("", "ftp://host", "https://host:99999", "http://host:0", "http:/path",
                 "www.", "www.user@example.com", "www.example.com/|",
                 "https://host/|", "https://host/\n", "https://host/\r")) {
             assertThrows(IllegalArgumentException.class, () ->
                     service.createLink(invalid, session.getCurrentSessionId(), 1));
         }
-        assertTrue(run("create https://example.org abc").contains("integer"));
+        assertTrue(run("create https://example.org abc").contains("целыми"));
         assertTrue(links.findAll().isEmpty());
         run("create https://example.org -1");
         var link = links.findAll().get(0);
@@ -324,13 +366,64 @@ class RestartTest {
                 .when(session).saveData(anyList());
         var output = new StringWriter();
         var writer = new PrintWriter(output);
-        CliHandler.cleanup(links, writer);
+        cli.cleanup(links, writer);
         assertTrue(output.toString().contains("disk full"));
+        assertTrue(cli.hasErrors());
+        assertTrue(log.toString().contains(
+                "ERROR stage=cleanup type=UncheckedIOException cause=IOException"));
         assertEquals(snapshot, Files.readString(data));
         assertEquals(List.of(active), links.findAll());
-        CliHandler.cleanup(links, writer);
+        cli.cleanup(links, writer);
         assertTrue(links.findAll().isEmpty());
         assertEquals("", Files.readString(data));
+    }
+
+    @Test
+    void ownerControlsLinksAcrossSessions() throws IOException {
+        var owner = session.getCurrentSessionId();
+        run("create https://example.org 3");
+        var first = links.findAll().get(0);
+        String code = first.shortCode();
+        run("redirect " + code + "\nnewuser\ncreate https://example.org 2");
+        var other = session.getCurrentSessionId();
+        assertNotEquals(owner, other);
+        assertNotEquals(code, links.findAll().get(1).shortCode());
+        assertFalse(run("list").contains(code));
+        assertTrue(run("edit " + code + " 5").contains("только для владельца"));
+        assertTrue(run("delete " + code).contains("только для владельца"));
+        run("login " + owner);
+        restart();
+        assertEquals(owner, session.getCurrentSessionId());
+        run("edit " + code + " 1\nedit " + code + " 8 0");
+        assertEquals(3, links.findByCode(code).orElseThrow().maxClicks());
+        run("edit " + first.shortUrl() + " 5");
+        assertEquals(first.expiresAt(), links.findByCode(code).orElseThrow().expiresAt());
+        run("edit " + code + " 6 10");
+        restart();
+        var edited = links.findByCode(code).orElseThrow();
+        assertEquals(1, edited.clickCount());
+        assertEquals(6, edited.maxClicks());
+        assertTrue(edited.expiresAt().isBefore(first.expiresAt()));
+        run("delete " + code);
+        restart();
+        assertFalse(links.exists(code));
+        assertEquals(other, links.findAll().get(0).ownerId());
+    }
+
+    @Test
+    void cleanupNotifiesAfterCommit() throws IOException {
+        run("create https://example.org 2");
+        var link = links.findAll().get(0);
+        var clock = mock(Clock.class);
+        when(clock.instant()).thenReturn(link.createdAt());
+        links = new InMemoryLinkRepository(session, clock,
+                new NotificationService(out)::notifyRemoval);
+        console.getBuffer().setLength(0);
+        when(clock.instant()).thenReturn(link.expiresAt());
+        cli.cleanup(links, out);
+        assertTrue(console.toString().contains(link.shortCode()));
+        assertTrue(console.toString().contains("истёк"));
+        assertFalse(console.toString().contains(link.ownerId().toString()));
     }
 
     @Test

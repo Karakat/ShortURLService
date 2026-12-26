@@ -1,5 +1,6 @@
 package com.clck.repository;
 
+import com.clck.config.AppConfig;
 import com.clck.domain.ShortLink;
 import com.clck.util.SessionManager;
 import java.io.IOException;
@@ -10,16 +11,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /** Синхронизирует изменения ссылок на общем мониторе хранилища. */
 public final class InMemoryLinkRepository implements LinkRepository {
-    /** Число полей в строке файла. */
-    private static final int FIELD_COUNT = 9;
     /** Последнее успешно сохранённое состояние. */
     private Map<String, ShortLink> storage = new LinkedHashMap<>();
     /** Доступ к файлам в рабочем каталоге. */
     private final SessionManager session;
 
+    /** Получатель уведомлений после успешной очистки. */
+    private final Consumer<ShortLink> onRemoval;
     /** Часы для проверки срока действия при очистке. */
     private final Clock clock;
 
@@ -39,6 +41,19 @@ public final class InMemoryLinkRepository implements LinkRepository {
      */
     public InMemoryLinkRepository(final SessionManager manager,
                                   final Clock time) throws IOException {
+        this(manager, time, link -> { });
+    }
+
+    /**
+     * Подключает уведомления до первой очистки хранилища.
+     * @param manager доступ к файлам
+     * @param time часы для проверки срока
+     * @param listener обработчик удалённых ссылок
+     */
+    public InMemoryLinkRepository(final SessionManager manager,
+            final Clock time, final Consumer<ShortLink> listener)
+            throws IOException {
+        onRemoval = listener;
         clock = time;
         session = manager;
         int lineNumber = 0;
@@ -60,8 +75,9 @@ public final class InMemoryLinkRepository implements LinkRepository {
 
     private static ShortLink parse(final String line) {
         String[] fields = line.split("\\|", -1);
-        if (fields.length != FIELD_COUNT) {
-            throw new IllegalArgumentException("Expected 9 fields, got "
+        if (fields.length != AppConfig.FIELD_COUNT) {
+            throw new IllegalArgumentException("Expected "
+                    + AppConfig.FIELD_COUNT + " fields, got "
                     + fields.length);
         }
         int index = 0;
@@ -135,12 +151,37 @@ public final class InMemoryLinkRepository implements LinkRepository {
     }
 
     @Override
-    public synchronized void deleteExpired() {
+    public synchronized void update(final ShortLink link) {
+        var current = findByCode(link.shortCode()).orElseThrow();
+        if (!current.id().equals(link.id())
+                || !current.ownerId().equals(link.ownerId())) {
+            throw new IllegalArgumentException("Ссылка изменилась");
+        }
         var next = new LinkedHashMap<>(storage);
+        next.put(link.shortCode(), link);
+        commit(next);
+    }
+
+    @Override
+    public synchronized void delete(final ShortLink link) {
+        var next = new LinkedHashMap<>(storage);
+        if (!next.remove(link.shortCode(), link)) {
+            throw new IllegalArgumentException("Ссылка изменилась");
+        }
+        commit(next);
+    }
+
+    @Override
+    public synchronized void deleteExpired() {
         Instant now = clock.instant();
-        if (next.values().removeIf(link -> link.isExpired(now)
-                || link.isLimitReached())) {
+        var removed = storage.values().stream()
+                .filter(link -> link.isExpired(now) || link.isLimitReached())
+                .toList();
+        if (!removed.isEmpty()) {
+            var next = new LinkedHashMap<>(storage);
+            removed.forEach(link -> next.remove(link.shortCode()));
             commit(next);
+            removed.forEach(onRemoval);
         }
     }
 

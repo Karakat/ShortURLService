@@ -1,6 +1,9 @@
 package com.clck.util;
 
+import com.clck.config.AppConfig;
 import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -10,13 +13,15 @@ import java.util.UUID;
 /** Хранит идентификатор сессии отдельно от общих данных ссылок. */
 public final class SessionManager {
     /** Идентификатор владельца новых ссылок. */
-    private final UUID currentSessionId;
+    private UUID currentSessionId;
+    /** Файл активной сессии. */
+    private final Path session;
     /** Файл ссылок всех сессий. */
     private final Path dataFile;
 
     /** Открывает сессию в рабочем каталоге. */
     public SessionManager() throws IOException {
-        this(Path.of("sessions"));
+        this(Path.of(AppConfig.SESSION_DIRECTORY));
     }
 
     /**
@@ -25,13 +30,12 @@ public final class SessionManager {
      */
     public SessionManager(final Path directory) throws IOException {
         Files.createDirectories(directory);
-        dataFile = directory.resolve("data.txt");
-        Path session = directory.resolve("session.txt");
+        dataFile = directory.resolve(AppConfig.DATA_FILE);
+        session = directory.resolve(AppConfig.SESSION_FILE);
         String value = Files.notExists(session)
                 ? "" : Files.readString(session).strip();
         if (value.isEmpty()) {
-            currentSessionId = UUID.randomUUID();
-            Files.writeString(session, currentSessionId.toString());
+            switchUser(UUID.randomUUID());
         } else {
             try {
                 currentSessionId = parseUuid(value);
@@ -39,6 +43,15 @@ public final class SessionManager {
                 throw new IOException(session + ": invalid UUID", ex);
             }
         }
+    }
+
+    /**
+     * Сохраняет выбранного пользователя до смены активной сессии.
+     * @param owner идентификатор пользователя
+     */
+    public void switchUser(final UUID owner) throws IOException {
+        writeFile(session, List.of(owner.toString()));
+        currentSessionId = owner;
     }
 
     /**
@@ -80,18 +93,29 @@ public final class SessionManager {
     }
 
     /**
-     * Заменяет файл ссылок только атомарной операцией.
+     * Сохраняет ссылки через временный файл в том же каталоге.
      * @param lines строки с данными ссылок
      */
     public void saveData(final List<String> lines) throws IOException {
-        Path temp = Files.createTempFile(dataFile.getParent(), "links", ".tmp");
+        writeFile(dataFile, lines);
+    }
+
+    private static void writeFile(final Path file,
+            final List<String> lines) throws IOException {
+        Path temp = Files.createTempFile(file.getParent(),
+                AppConfig.TEMP_PREFIX, AppConfig.TEMP_SUFFIX);
         try {
             Files.write(temp, lines);
-            Files.move(temp, dataFile, StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException | RuntimeException ex) {
+            try {
+                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException
+                    | FileAlreadyExistsException
+                    | UnsupportedOperationException ex) {
+                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
             Files.deleteIfExists(temp);
-            throw ex;
         }
     }
 }

@@ -12,17 +12,34 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** Обрабатывает команды в рамках одной сессии. */
 public final class CliHandler {
-    /** Число слов в команде создания ссылки с аргументами. */
-    private static final int CREATE_LENGTH = 3;
+    /** Журнал ошибок текущей сессии. */
+    private final PrintWriter errors;
+    /** Ошибки команд и фоновой очистки влияют на код завершения. */
+    private volatile boolean failed;
 
-    private CliHandler() {
+    CliHandler(final PrintWriter errorLog) {
+        errors = errorLog;
+    }
+
+    boolean hasErrors() {
+        return failed;
+    }
+
+    private void logError(final String stage, final Exception error) {
+        failed = true;
+        String cause = error.getCause() == null ? ""
+                : " cause=" + error.getCause().getClass().getSimpleName();
+        errors.println("ERROR stage=" + stage + " type="
+                + error.getClass().getSimpleName() + cause);
     }
 
     /**
@@ -30,41 +47,60 @@ public final class CliHandler {
      * @param args аргументы командной строки, не используются
      */
     public static void main(final String[] args) {
+        var cli = new CliHandler(new PrintWriter(System.err, true,
+                StandardCharsets.UTF_8));
+        cli.start();
+        if (cli.hasErrors()) {
+            System.exit(1);
+        }
+    }
+
+    private void start() {
         PrintWriter out = new PrintWriter(System.out, true,
                 StandardCharsets.UTF_8);
         try {
             AppConfig config = AppConfig.loadConfig();
             SessionManager session = new SessionManager();
-            var links = new InMemoryLinkRepository(session);
-            var service = new LinkService(links, config,
-                    new NotificationService(out));
+            var notifications = new NotificationService(out);
+            var links = new InMemoryLinkRepository(session, Clock.systemUTC(),
+                    notifications::notifyRemoval);
+            var service = new LinkService(links, config, notifications);
             var reader = new BufferedReader(new InputStreamReader(
                     System.in, StandardCharsets.UTF_8));
             var scheduler = Executors.newSingleThreadScheduledExecutor();
             try {
                 scheduler.scheduleAtFixedRate(() -> cleanup(links, out),
-                        1, 1, TimeUnit.MINUTES);
-                run(reader, out, config, links, service,
-                        session.getCurrentSessionId());
+                        AppConfig.CLEANUP_MINUTES, AppConfig.CLEANUP_MINUTES,
+                        TimeUnit.MINUTES);
+                run(reader, out, config, service, session);
             } finally {
                 scheduler.shutdown();
+                if (!scheduler.awaitTermination(1, TimeUnit.MINUTES)) {
+                    scheduler.shutdownNow();
+                    logError("shutdown", new TimeoutException());
+                }
             }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            logError("shutdown", ex);
         } catch (IOException | RuntimeException ex) {
-            out.println("Error: " + ex.getMessage());
+            logError("session", ex);
+            out.println("Ошибка: " + ex.getMessage());
         }
     }
 
-    static void cleanup(final LinkRepository links, final PrintWriter out) {
+    void cleanup(final LinkRepository links, final PrintWriter out) {
         try {
             links.deleteExpired();
         } catch (RuntimeException ex) {
-            out.println("Cleanup failed: " + ex.getMessage());
+            logError("cleanup", ex);
+            out.println("Ошибка очистки: " + ex.getMessage());
         }
     }
 
-    static void run(final BufferedReader reader, final PrintWriter out,
-                    final AppConfig config, final LinkRepository links,
-                    final LinkService service, final UUID owner)
+    void run(final BufferedReader reader, final PrintWriter out,
+                    final AppConfig config, final LinkService service,
+                    final SessionManager session)
             throws IOException {
         out.println("ShortURL Service. Введите help для справки.");
         out.println("Пример перехода: redirect " + config.baseDomain()
@@ -78,25 +114,52 @@ public final class CliHandler {
             }
             String[] parts = line.strip().split("\\s+");
             String command = parts[0].toLowerCase(Locale.ROOT);
+            UUID owner = session.getCurrentSessionId();
             try {
-                if ("create".equals(command) && parts.length == CREATE_LENGTH) {
+                if ("create".equals(command)
+                        && parts.length == AppConfig.LIMIT_ARGS) {
                     ShortLink link = service.createLink(parts[1], owner,
                             Integer.parseInt(parts[2]));
-                    out.println("Created: " + link.shortUrl());
+                    out.println("Создана ссылка: " + link.shortUrl());
                 } else if ("redirect".equals(command) && parts.length == 2) {
-                    out.println("Sent to browser: "
+                    out.println("Передано браузеру: "
                             + service.handleRedirect(parts[1]));
-                } else if ("list".equals(command)) {
-                    list(links, owner, out);
-                } else if ("help".equals(command)) {
+                } else if ("edit".equals(command)
+                        && (parts.length == AppConfig.LIMIT_ARGS
+                        || parts.length == AppConfig.EDIT_WITH_TTL)) {
+                    Integer minutes = null;
+                    if (parts.length == AppConfig.EDIT_WITH_TTL) {
+                        minutes = Integer.valueOf(parts[AppConfig.LIMIT_ARGS]);
+                    }
+                    var updated = service.editLink(parts[1], owner,
+                            Integer.parseInt(parts[2]), minutes);
+                    out.println("Обновлена ссылка: " + updated.shortUrl());
+                } else if ("delete".equals(command) && parts.length == 2) {
+                    service.deleteLink(parts[1], owner);
+                    out.println("Ссылка удалена");
+                } else if ("newuser".equals(command) && parts.length == 1) {
+                    out.println("Сохраните прежний UUID: " + owner);
+                    session.switchUser(UUID.randomUUID());
+                    out.println("Новый UUID: " + session.getCurrentSessionId());
+                } else if ("login".equals(command) && parts.length == 2) {
+                    session.switchUser(SessionManager.parseUuid(parts[1]));
+                    out.println("Пользователь изменён");
+                } else if ("whoami".equals(command) && parts.length == 1) {
+                    out.println("UUID: " + owner);
+                } else if ("list".equals(command) && parts.length == 1) {
+                    list(service, owner, out);
+                } else if ("help".equals(command) && parts.length == 1) {
                     printHelp(out);
                 } else if (!command.isEmpty()) {
-                    out.println("Проверьте команду и аргументы. Справка: help");
+                    throw new IllegalArgumentException(
+                            "Проверьте команду и аргументы. Справка: help");
                 }
             } catch (NumberFormatException ex) {
-                out.println("Max clicks must be an integer.");
-            } catch (RuntimeException ex) {
-                out.println("Error: " + ex.getMessage());
+                logError("command", ex);
+                out.println("Лимит и срок задаются целыми числами.");
+            } catch (IOException | RuntimeException ex) {
+                logError("command", ex);
+                out.println("Ошибка: " + ex.getMessage());
             }
         }
     }
@@ -106,21 +169,28 @@ public final class CliHandler {
                 + " с лимитом переходов");
         out.println("redirect <ссылка или код> - открыть исходный адрес"
                 + " в браузере");
+        out.println("edit <код или ссылка> <лимит> [минуты] - изменить"
+                + " общий лимит и срок от текущего момента");
+        out.println("delete <код или ссылка> - удалить свою ссылку");
+        out.println("whoami - показать свой UUID для входа");
+        out.println("newuser - создать пользователя и перейти к нему");
+        out.println("login <UUID> - войти по сохранённому UUID");
+        out.println("Примеры: create https://example.org 3, edit AbC123 5 60");
         out.println("list - показать мои ссылки и число переходов");
         out.println("help - показать справку по командам");
         out.println("exit - завершить работу");
     }
 
-    private static void list(final LinkRepository links, final UUID owner,
+    private static void list(final LinkService service, final UUID owner,
                              final PrintWriter out) {
-        var owned = links.findAll().stream()
-                .filter(link -> owner.equals(link.ownerId())).toList();
+        var owned = service.listOwned(owner);
         if (owned.isEmpty()) {
             out.println("У вас нет ссылок");
         }
         for (ShortLink link : owned) {
-            out.printf("%s -> %s (%d/%d)%n", link.shortUrl(),
-                    link.originalUrl(), link.clickCount(), link.maxClicks());
+            out.printf("%s -> %s (%d/%d) до %s%n", link.shortUrl(),
+                    link.originalUrl(), link.clickCount(), link.maxClicks(),
+                    link.expiresAt());
         }
     }
 }

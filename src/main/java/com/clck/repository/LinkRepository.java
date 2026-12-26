@@ -4,7 +4,11 @@ import com.clck.domain.ShortLink;
 import java.util.List;
 import java.util.Optional;
 
-/** Хранит неизменяемые записи по кодам с учётом регистра. */
+/**
+ * Хранит неизменяемые записи по кодам с учётом регистра.
+ * Все операции используют монитор экземпляра репозитория.
+ * Сервис удерживает его на время составных операций.
+ */
 public interface LinkRepository {
     /**
      * Сохраняет ссылку, только если её код свободен.
@@ -25,6 +29,18 @@ public interface LinkRepository {
      * @return true, если после перехода ссылка удалена
      */
     boolean incrementClicks(String code);
+
+    /**
+     * Заменяет существующую запись того же владельца.
+     * @param link обновлённая ссылка
+     */
+    void update(ShortLink link);
+
+    /**
+     * Удаляет запись, если она совпадает с переданной.
+     * @param link проверенная ссылка
+     */
+    void delete(ShortLink link);
 
     /** Удаляет просроченные ссылки и ссылки с исчерпанным лимитом. */
     void deleteExpired();

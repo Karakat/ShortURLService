@@ -1,14 +1,10 @@
 package com.clck.util;
 
+import com.clck.config.AppConfig;
 import java.security.SecureRandom;
 
 /** Генерирует коды для коротких ссылок. */
 public final class CodeGenerator {
-    /** Символы, не требующие кодирования в URL. */
-    private static final String ALPHABET = "abcdefghijklmnopqrstuvwxyz"
-            + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    /** Длина короткого кода. */
-    private static final int LENGTH = 6;
     /** Общий генератор случайных чисел. */
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -17,12 +13,13 @@ public final class CodeGenerator {
 
     /**
      * Генерирует код, занятость которого проверяет вызывающий метод.
-     * @return шесть латинских букв или цифр
+     * @return код из символов заданного алфавита
      */
     public static String generateUniqueCode() {
-        StringBuilder code = new StringBuilder(LENGTH);
-        for (int i = 0; i < LENGTH; i++) {
-            code.append(ALPHABET.charAt(RANDOM.nextInt(ALPHABET.length())));
+        String alphabet = AppConfig.ALPHABET;
+        StringBuilder code = new StringBuilder(AppConfig.CODE_LENGTH);
+        for (int i = 0; i < AppConfig.CODE_LENGTH; i++) {
+            code.append(alphabet.charAt(RANDOM.nextInt(alphabet.length())));
         }
         return code.toString();
     }
