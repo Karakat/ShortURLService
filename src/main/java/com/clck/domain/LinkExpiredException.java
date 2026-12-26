@@ -1,7 +1,12 @@
 package com.clck.domain;
 
-public class LinkExpiredException extends RuntimeException {
-    public LinkExpiredException(String message) {
+/** Срок действия ссылки истёк. */
+public final class LinkExpiredException extends RuntimeException {
+    /**
+     * Создаёт исключение с описанием причины отказа.
+     * @param message причина отказа
+     */
+    public LinkExpiredException(final String message) {
         super(message);
     }
 }

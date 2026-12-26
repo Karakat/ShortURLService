@@ -1,61 +1,66 @@
 # ShortURL Service
 
-A production-ready URL shortener service built with Java 17, following Clean Architecture and SOLID principles.
+Консольное приложение на Java 17. Короткий URL служит локальным ключом. Программа не регистрирует ссылки на clck.ru и не запускает HTTP-сервер. Для перехода используйте команду `redirect` в приложении.
 
-## Features
-- **URL Shortening**: Generate unique short codes for long URLs.
-- **Redirects**: Redirect users to original URLs using short codes.
-- **Click Tracking**: Track and enforce maximum click limits per link.
-- **Expiration**: Automatically handle expired links.
-- **CLI Interface**: Simple command-line interaction.
+## Сборка и запуск
 
-## Architecture
-The project is strictly divided into layers to ensure separation of concerns:
-- **Domain Layer**: Contains core entities (`ShortLink`) and custom exceptions. It has no dependencies on other layers.
-- **Repository Layer**: Defines the data access contract and provides an in-memory implementation.
-- **Service Layer**: Contains the primary business logic (shortening, validation, redirection).
-- **CLI Layer**: The presentation layer for user interaction.
+Из корня проекта с JDK 17 и Maven 3.9 выполните в Bash
 
-## Design Decisions
-- **Clean Architecture**: Ensures that business logic is decoupled from infrastructure and UI.
-- **Dependency Injection**: Uses constructor-based manual injection to maintain loose coupling.
-- **Thread Safety**: Uses `ConcurrentHashMap` in the repository for thread-safe storage.
-- **Immutability**: Uses Java `record` for domain entities to ensure thread safety and data integrity.
-
-## Getting Started
-
-### Prerequisites
-- Java 17+
-- Maven 3.6+
-
-### Installation
-Clone the repository and build the project:
 ```bash
-git clone <repository_url>
-cd ShortURLService
-mvn clean install
+mvn clean verify
+mvn checkstyle:check
+classes="$(pwd)/target/classes"
+workdir="$(mktemp -d)"
+(cd "$workdir" && java -cp "$classes" com.clck.Main)
 ```
 
-## Usage
-Run the application:
-```bash
-mvn exec:java -Dexec.mainClass="com.clck.cli.Main"
+Точка входа — `com.clck.Main`. Для проверки перезапуска повторите последнюю строку в той же оболочке. Для постоянного использования выберите постоянный рабочий каталог вместо `mktemp -d`. В IntelliJ IDEA укажите его в Working directory. Запускайте только один экземпляр приложения в этом каталоге.
+
+## Команды
+
+| Команда | Действие |
+| --- | --- |
+| `create https://example.org 1` | Создать ссылку с одним доступным переходом |
+| `create www.example.com 3` | Создать ссылку на `https://www.example.com` с тремя переходами |
+| `redirect https://clck.ru/AbC123` | Передать исходный адрес браузеру. Подставьте URL из ответа на `create` |
+| `redirect AbC123` | Перейти по коду без домена |
+| `list` | Показать свои ссылки, число переходов и лимит |
+| `help` | Показать команды с краткими описаниями на русском языке |
+| `exit` или EOF | Завершить работу и остановить планировщик |
+
+Укажите полный адрес с протоколом HTTP или HTTPS либо адрес, начинающийся с `www.`. Во втором случае приложение добавляет `https://` перед сохранением. В памяти и в поле `originalUrl` файла хранится полный адрес. Параметры запроса и фрагменты сохраняются. Символ `|` в адресе кодируйте как `%7C`. Лимит задаётся целым числом. При нуле или отрицательном значении применяется настройка по умолчанию.
+
+Код состоит из шести латинских букв или цифр с учётом регистра. После десяти совпадений с занятыми кодами создание завершается ошибкой. Для полного короткого URL нужны HTTPS и настроенный домен. Допустим стандартный порт 443. Дополнительные сегменты, логин, параметры и фрагмент в коротком URL запрещены.
+
+Переход засчитывается после успешного вызова `Desktop.browse`. Это подтверждает передачу адреса системе, но загрузка страницы может завершиться ошибкой. Если браузер недоступен, CLI показывает причину и исходный URL для ручного открытия. Счётчик остаётся прежним. Если после передачи адреса не удалось сохранить переход или удалить ссылку, приложение сообщает об этом и не открывает браузер повторно.
+
+## Данные и настройки
+
+Все пути отсчитываются от рабочего каталога. Необязательный файл `config.properties` в UTF-8 задаёт значения по умолчанию
+
+```properties
+defaultTtlMinutes=1440
+defaultMaxClicks=100
+baseDomain=https://clck.ru
 ```
 
-### Commands
-- `create <url> <maxClicks>`: Create a new short link.
-- `redirect <code_>`: Get the original URL for a short code.
-- `help`: Show available commands.
-- `exit`: Close the application.
+Срок в минутах и лимит должны быть положительными. Укажите HTTPS-домен без пути и завершающего слеша. Старое значение `clck` соответствует `https://clck.ru`. Настройки времени и лимита применяются при создании ссылки.
 
-## Testing
-Tests are located in `src/test/tests`.
+- `sessions/session.txt` содержит UUID владельца. Если файл пуст или отсутствует, программа сохраняет новый UUID. Некорректный UUID останавливает запуск.
+- `sessions/data.txt` содержит ссылки всех владельцев. При отсутствии файла хранилище пусто. Формат UTF-8, одна запись на строку.
 
-### Running Tests
-Execute all tests using Maven:
-```bash
-mvn test
+```text
+id|shortCode|shortUrl|originalUrl|ownerId|clickCount|maxClicks|createdAt|expiresAt
 ```
 
-### Coverage
-The project aims for high code coverage and includes unit tests for service logic and repository interactions.
+В прежней версии владельцы получали случайные UUID. Они сохраняются без переназначения. Поэтому после обновления или потери сессии `list` может быть пустым. Зная код действующей ссылки, можно перейти по ней из любой сессии. Для старой записи `clck/AbC123` используйте `redirect https://clck.ru/AbC123` или `redirect AbC123`.
+
+При повреждении строки загрузка останавливается до очистки. Проверьте указанную строку или восстановите резервную копию. Сроки восстанавливаются из файла. Просроченные записи удаляются при запуске и раз в минуту. С момента истечения срока переход заблокирован. При запуске также удаляются записи, исчерпавшие лимит в прежней версии приложения.
+
+При последнем разрешённом переходе приложение открывает исходный адрес, удаляет ссылку из файла и памяти и сообщает «Лимит переходов ссылки достигнут, ссылка удалена». При повторном вводе этого кода приложение сообщит, что ссылка не найдена.
+
+После каждого изменения репозиторий записывает временный файл в том же каталоге и атомарно заменяет основной. Файловая система должна поддерживать такую замену. При ошибке остаётся прежнее состояние. Для резервной копии сохраните оба файла при остановленном приложении.
+
+## Тесты
+
+JUnit 5 в `src/test/java` проверяет репозиторий, сервис и команды CLI. Регрессионные тесты используют временные каталоги, подмену браузера и управляемые часы. Для отдельного запуска выполните `mvn test`. Проверка стиля использует Maven Checkstyle Plugin 3.6.0 с правилами Sun.

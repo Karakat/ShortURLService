@@ -1,16 +1,44 @@
 package com.clck.repository;
 
 import com.clck.domain.ShortLink;
-
-import java.io.IOException;
+import java.util.List;
 import java.util.Optional;
 
+/** Хранит неизменяемые записи по кодам с учётом регистра. */
 public interface LinkRepository {
+    /**
+     * Сохраняет ссылку, только если её код свободен.
+     * @param link новая ссылка
+     */
     void save(ShortLink link);
+
+    /**
+     * Ищет ссылку по коду среди всех сессий.
+     * @param code короткий код
+     * @return найденная ссылка или пустой результат
+     */
     Optional<ShortLink> findByCode(String code);
-    void incrementClicks(String code);
+
+    /**
+     * Учитывает переход и удаляет ссылку при достижении лимита.
+     * @param code короткий код
+     * @return true, если после перехода ссылка удалена
+     */
+    boolean incrementClicks(String code);
+
+    /** Удаляет просроченные ссылки и ссылки с исчерпанным лимитом. */
     void deleteExpired();
+
+    /**
+     * Проверяет доступность кода.
+     * @param code короткий код
+     * @return true, если код занят
+     */
     boolean exists(String code);
-    java.util.List<ShortLink> findAll();
-    void saveData() throws IOException;
+
+    /**
+     * Возвращает состояние хранилища на момент вызова.
+     * @return все сохранённые ссылки
+     */
+    List<ShortLink> findAll();
 }

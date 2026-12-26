@@ -2,30 +2,28 @@ package com.clck.repository;
 
 import com.clck.domain.ShortLink;
 import com.clck.util.SessionManager;
-import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.mockito.Mockito;
-import org.mockito.MockitoAnnotations;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.UUID;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class InMemoryLinkRepositoryTest {
     private InMemoryLinkRepository repository;
-    private SessionManager sessionManager;
 
     @TempDir
     Path tempDir;
 
     @BeforeEach
     void setUp() throws IOException {
-        MockitoAnnotations.openMocks(this);
-        sessionManager = new SessionManager(tempDir);
-        repository = new InMemoryLinkRepository(sessionManager);
+        repository = new InMemoryLinkRepository(new SessionManager(tempDir));
     }
 
     @Test

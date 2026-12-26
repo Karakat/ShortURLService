@@ -20,14 +20,15 @@ class LinkServiceTest {
     private LinkRepository repository;
     private LinkService linkService;
 
-    String code = "testCode";
+    String code = "AbC123";
     String originalUrl = "http://original.com";
     String shortUrl = "testShortUrl/" + code;
 
     @BeforeEach
     void setUp() {
         repository = Mockito.mock(LinkRepository.class);
-        linkService = new LinkService(repository, Mockito.mock(AppConfig.class), Mockito.mock(NotificationService.class));
+        linkService = new LinkService(repository, new AppConfig(1440, 100, "https://clck.ru"),
+                Mockito.mock(NotificationService.class), uri -> { });
     }
 
     @Test
@@ -58,14 +59,14 @@ class LinkServiceTest {
 
     @Test
     void handleRedirect_ShouldThrowLinkNotFoundException_WhenLinkDoesNotExist() {
-        when(repository.findByCode("nonexistent")).thenReturn(Optional.empty());
+        when(repository.findByCode("Absent")).thenReturn(Optional.empty());
 
-        assertThrows(LinkNotFoundException.class, () -> linkService.handleRedirect("nonexistent"));
+        assertThrows(LinkNotFoundException.class, () -> linkService.handleRedirect("Absent"));
     }
 
     @Test
     void handleRedirect_ShouldThrowLinkExpiredException_WhenLinkIsExpired() {
-        String code = "expiredCode";
+        String code = "Old123";
         ShortLink link = new ShortLink("1", code, shortUrl, originalUrl, UUID.randomUUID(), 0, 10, java.time.Instant.now().minusSeconds(3600), java.time.Instant.now().minusSeconds(3600));
 
         when(repository.findByCode(code)).thenReturn(Optional.of(link));
@@ -75,7 +76,7 @@ class LinkServiceTest {
 
     @Test
     void handleRedirect_ShouldThrowLinkLimitReachedException_WhenMaxClicksReached() {
-        String code = "maxedCode";
+        String code = "Max123";
         ShortLink link = new ShortLink("1", code, shortUrl, originalUrl, UUID.randomUUID(), 10, 10, java.time.Instant.now(), java.time.Instant.now().plusSeconds(3600));
 
         when(repository.findByCode(code)).thenReturn(Optional.of(link));

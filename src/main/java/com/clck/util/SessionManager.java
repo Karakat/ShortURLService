@@ -1,77 +1,97 @@
 package com.clck.util;
 
-import java.io.*;
-import java.nio.file.*;
-import java.util.*;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.List;
+import java.util.UUID;
 
-public class SessionManager {
-    private static final String SESSION_FILE = "session.txt";
-    private static final String DATA_FILE = "data.txt";
-    
-    private final Path sessionDirPath;
-    private final Path sessionFilePath;
-    private final Path dataFilePath;
+/** Хранит идентификатор сессии отдельно от общих данных ссылок. */
+public final class SessionManager {
+    /** Идентификатор владельца новых ссылок. */
+    private final UUID currentSessionId;
+    /** Файл ссылок всех сессий. */
+    private final Path dataFile;
 
+    /** Открывает сессию в рабочем каталоге. */
     public SessionManager() throws IOException {
-        this(Paths.get("sessions"));
+        this(Path.of("sessions"));
     }
 
-    public SessionManager(Path baseDirectory) throws IOException {
-        this.sessionDirPath = baseDirectory;
-        this.sessionFilePath = sessionDirPath.resolve(SESSION_FILE);
-        this.dataFilePath = sessionDirPath.resolve(DATA_FILE);
-
-        if (!Files.exists(sessionDirPath)) {
-            Files.createDirectories(sessionDirPath);
-        }
-
-        if (Files.exists(sessionFilePath)) {
-            String content = Files.readString(sessionFilePath).trim();
-            if (!content.isEmpty()) {
-                currentSessionId = UUID.fromString(content);
-            }
-        }
-
-        if (currentSessionId == null) {
+    /**
+     * Восстанавливает сессию или создаёт её, если UUID отсутствует.
+     * @param directory каталог с файлами сессии и ссылок
+     */
+    public SessionManager(final Path directory) throws IOException {
+        Files.createDirectories(directory);
+        dataFile = directory.resolve("data.txt");
+        Path session = directory.resolve("session.txt");
+        String value = Files.notExists(session)
+                ? "" : Files.readString(session).strip();
+        if (value.isEmpty()) {
             currentSessionId = UUID.randomUUID();
-            saveSession();
+            Files.writeString(session, currentSessionId.toString());
+        } else {
             try {
-                Files.writeString(dataFilePath, "");
-            } catch (IOException e) {
-                e.printStackTrace();
+                currentSessionId = parseUuid(value);
+            } catch (IllegalArgumentException ex) {
+                throw new IOException(session + ": invalid UUID", ex);
             }
         }
     }
 
-    private UUID currentSessionId;
-
-    private void saveSession() throws IOException {
-        Files.writeString(sessionFilePath, currentSessionId.toString());
+    /**
+     * Проверяет полноту записи UUID после вызова UUID.fromString.
+     * @param value строковое представление UUID
+     * @return идентификатор сессии
+     */
+    public static UUID parseUuid(final String value) {
+        UUID id = UUID.fromString(value);
+        if (!id.toString().equalsIgnoreCase(value)) {
+            throw new IllegalArgumentException("Invalid UUID");
+        }
+        return id;
     }
 
+    /**
+     * Возвращает идентификатор владельца новых ссылок.
+     * @return UUID текущей сессии
+     */
     public UUID getCurrentSessionId() {
         return currentSessionId;
     }
 
+    /**
+     * Возвращает путь к файлу ссылок для диагностики ошибок.
+     * @return путь к файлу data.txt
+     */
     public Path getDataFilePath() {
-        return dataFilePath;
+        return dataFile;
     }
 
+    /**
+     * Читает все строки файла ссылок в кодировке UTF-8.
+     * @return строки в исходном порядке
+     */
     public List<String> loadData() throws IOException {
-        if (currentSessionId == null) {
-            return new ArrayList<>();
-        }
-        Path path = getDataFilePath();
-        if (!Files.exists(path)) {
-            return new ArrayList<>();
-        }
-        return Files.readAllLines(path);
+        return Files.notExists(dataFile)
+                ? List.of() : Files.readAllLines(dataFile);
     }
 
-    public void saveData(List<String> data) throws IOException {
-        if (currentSessionId == null) {
-            return;
+    /**
+     * Заменяет файл ссылок только атомарной операцией.
+     * @param lines строки с данными ссылок
+     */
+    public void saveData(final List<String> lines) throws IOException {
+        Path temp = Files.createTempFile(dataFile.getParent(), "links", ".tmp");
+        try {
+            Files.write(temp, lines);
+            Files.move(temp, dataFile, StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException | RuntimeException ex) {
+            Files.deleteIfExists(temp);
+            throw ex;
         }
-        Files.write(getDataFilePath(), data);
     }
 }
