@@ -9,10 +9,18 @@
 ```bash
 mvn clean verify
 mvn checkstyle:check
-java -cp target/classes com.clck.Main
+java -jar target/ShortURLService-1.0.0.jar
 ```
 
 Точка входа — `com.clck.Main`. Для проверки перезапуска повторите последнюю команду из того же каталога. В IntelliJ IDEA укажите корень проекта в Working directory. Запускайте только один экземпляр приложения в этом каталоге.
+
+## Сборка и публикация в GitHub Actions
+
+[Java CI/CD](https://github.com/Karakat/ShortURLService/actions/workflows/ci-cd.yml) запускается при каждом push, при открытии и обновлении pull request в `master` и вручную через **Run workflow**. На Ubuntu с Temurin 17 Maven собирает JAR и запускает тесты. Затем выполняются Checkstyle и проверка запуска JAR командами `help` и `exit`. Кэш зависимостей Maven обновляется при изменении `pom.xml`.
+
+В разделе **Artifacts** на странице запуска в течение 30 дней доступны XML-отчёты `test-results-<номер>` и после успешных проверок архив `ShortURLService-<номер>`. Распакуйте архив и выполните `java -jar ShortURLService-1.0.0.jar` в каталоге с JAR.
+
+Для выпуска версии укажите её в `pom.xml` и отправьте тег с префиксом `v`, например `v1.0.0`. После успешной проверки задача `release` публикует тот же JAR в [GitHub Releases](https://github.com/Karakat/ShortURLService/releases). Для запуска скачанного файла достаточно Java 17.
 
 ## Команды
 

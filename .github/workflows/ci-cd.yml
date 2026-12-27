@@ -1,0 +1,74 @@
+name: Java CI/CD
+
+on:
+  push:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: pom.xml
+
+      - name: Build and test
+        run: mvn -B -ntp clean verify -DfailIfNoTests=true
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results-${{ github.run_number }}
+          path: target/surefire-reports/TEST-*.xml
+          retention-days: 30
+          overwrite: true
+
+      - name: Check style
+        run: mvn -B -ntp checkstyle:check
+
+      - name: Check executable JAR
+        working-directory: ${{ runner.temp }}
+        run: |
+          printf 'help\nexit\n' | java -jar "$GITHUB_WORKSPACE"/target/ShortURLService-*.jar > help.txt
+          grep -F 'help - ' help.txt
+
+      - name: Upload JAR
+        uses: actions/upload-artifact@v7
+        with:
+          name: ShortURLService-${{ github.run_number }}
+          path: target/ShortURLService-*.jar
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  release:
+    needs: build-and-test
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ShortURLService-${{ github.run_number }}
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" ShortURLService-*.jar \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "ShortURLService $GITHUB_REF_NAME" --generate-notes
